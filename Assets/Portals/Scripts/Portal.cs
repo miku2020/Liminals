@@ -28,7 +28,7 @@ public class Portal : MonoBehaviour
 
     private void Awake()
     {   
-        mainCam = Camera.main;
+        mainCam = Camera.current;
         portalCam = this.GetComponentInChildren<Camera>(true);
         portalCam.enabled = false;
         mesh = this.GetComponentInChildren<MeshRenderer>(true);
@@ -232,7 +232,7 @@ public class Portal : MonoBehaviour
     {
         int side = PortalSide(traveller.transform.position);
         Vector3 sliceNormal = transform.forward * -side;
-        Vector2 cloneSliceNormal = linked.transform.forward * side;
+        Vector3 cloneSliceNormal = linked.transform.forward * side;
 
         Vector3 slicePos = transform.position;
         Vector3 cloneSlicePos = linked.transform.position;
