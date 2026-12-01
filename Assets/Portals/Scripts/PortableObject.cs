@@ -7,7 +7,7 @@ using UnityEngine;
 using System.Collections.Generic;
 using System.Linq;
 
-[RequireComponent(typeof(Rigidbody))]
+[RequireComponent(typeof(Rigidbody), typeof(Renderer))]
 public class PortableObject : MonoBehaviour
 {
     public GameObject graphicsClone {  get; set; } = null;
@@ -19,7 +19,13 @@ public class PortableObject : MonoBehaviour
 
     private void Awake()
     {
-        rigidbody = GetComponent<Rigidbody>();
+        rigidbody = GetComponent<Rigidbody>();        
+    }
+
+    private void Start()
+    {
+        var renderer = GetComponent<Renderer>();
+        foreach (var material in renderer.materials) material.shader = Shader.Find("Custom/Slice");
     }
 
     public virtual void Teleport(Transform fromPortal, Transform toPortal, Vector3 pos, Quaternion rot)
