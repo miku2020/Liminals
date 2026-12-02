@@ -1,6 +1,12 @@
 using System.Collections.Generic;
 using System.Reflection;
+using System.Runtime.InteropServices;
+using Unity.Burst;
+using Unity.Collections;
+using Unity.Jobs;
+using Unity.Mathematics;
 using UnityEngine;
+using UnityEngine.Rendering;
 
 namespace Liminals.Flies
 {
@@ -8,12 +14,15 @@ namespace Liminals.Flies
     [RequireComponent(typeof(BoxCollider))]
     public sealed class FlySwarm : MonoBehaviour
     {
+        private const int HeadingForPortal = 1;
+        private const int Arriving = 2;
+
         [Header("Flight Area")]
         [SerializeField, Tooltip("This trigger's center and size define the flies' flight area.")]
         private BoxCollider flightArea;
 
         [Header("Fly Appearance")]
-        [SerializeField, Tooltip("Optional custom fly prefab. A visible primitive is generated when empty.")]
+        [SerializeField, Tooltip("Optional fly prefab. Its first mesh is rendered as a procedural GPU instance.")]
         private GameObject flyPrefab;
         [SerializeField, Min(0.01f)] private float flySize = 0.08f;
         [SerializeField] private Color flyColor = new Color(0.03f, 0.03f, 0.03f, 1f);
@@ -42,11 +51,38 @@ namespace Liminals.Flies
         [SerializeField, Tooltip("Updated automatically; shows the current number of flies.")]
         private int currentFlyCount;
 
-        private readonly List<FlyState> flies = new List<FlyState>();
         private readonly List<PortalLink> portalLinks = new List<PortalLink>();
+        private NativeArray<FlyPosition> positions;
+        private NativeArray<FlyControl> controls;
+        private NativeArray<FlyTarget> gpuTargets;
+        private ComputeBuffer positionBuffer;
+        private ComputeBuffer targetBuffer;
+        private ComputeShader movementCompute;
+        private Material renderMaterial;
+        private Mesh flyMesh;
+        private Matrix4x4 meshLocal;
+        private Matrix4x4 meshNormal;
         private float spawnTimer;
+        private int flyCount;
+        private int moveKernel;
+        private int dataVersion;
+        private int readbackVersion;
+        private int readbackCount;
+        private bool readbackPending;
+        private bool runtimeReady;
+        private bool started;
 
-        public int FlyCount => flies.Count;
+        private static readonly int PositionBufferId = Shader.PropertyToID("_FlyPositions");
+        private static readonly int TargetBufferId = Shader.PropertyToID("_FlyTargets");
+        private static readonly int DeltaTimeId = Shader.PropertyToID("_DeltaTime");
+        private static readonly int SpeedId = Shader.PropertyToID("_Speed");
+        private static readonly int CountId = Shader.PropertyToID("_Count");
+        private static readonly int SwarmLocalToWorldId = Shader.PropertyToID("_SwarmLocalToWorld");
+        private static readonly int MeshLocalId = Shader.PropertyToID("_MeshLocal");
+        private static readonly int MeshNormalId = Shader.PropertyToID("_MeshNormal");
+        private static readonly int ColorId = Shader.PropertyToID("_Color");
+
+        public int FlyCount => flyCount;
         public int MaximumFlyCount => maximumFlyCount;
 
         private void Awake()
@@ -56,19 +92,47 @@ namespace Liminals.Flies
 
         private void Start()
         {
+            started = true;
             DiscoverPortalLinks();
+            if (!InitializeRuntime())
+            {
+                enabled = false;
+                return;
+            }
 
-            for (int i = 0; i < Mathf.Min(initialFlyCount, maximumFlyCount); i++)
+            int initialCount = Mathf.Min(initialFlyCount, maximumFlyCount);
+            for (int i = 0; i < initialCount; i++)
             {
                 SpawnFly();
             }
 
             spawnTimer = spawnIntervalSeconds;
+            currentFlyCount = flyCount;
+        }
+
+        private void OnEnable()
+        {
+            if (!Application.isPlaying || !started || runtimeReady)
+            {
+                return;
+            }
+
+            int countToRestore = Mathf.Min(flyCount, maximumFlyCount);
+            flyCount = 0;
+            if (!InitializeRuntime())
+            {
+                return;
+            }
+
+            for (int i = 0; i < countToRestore; i++)
+            {
+                SpawnFly();
+            }
         }
 
         private void Update()
         {
-            if (flightArea == null)
+            if (!runtimeReady || flightArea == null)
             {
                 return;
             }
@@ -80,8 +144,34 @@ namespace Liminals.Flies
                 spawnTimer += Mathf.Max(0.05f, spawnIntervalSeconds);
             }
 
-            MoveFlies();
-            currentFlyCount = flies.Count;
+            ProcessPortalArrivals();
+            ScheduleControlUpdates();
+            ResolvePortalRequests();
+            UploadTargetsAndDispatch();
+            RequestPositionReadback();
+            currentFlyCount = flyCount;
+        }
+
+        private void LateUpdate()
+        {
+            if (!runtimeReady || flyCount == 0)
+            {
+                return;
+            }
+
+            renderMaterial.SetMatrix(SwarmLocalToWorldId, transform.localToWorldMatrix);
+            renderMaterial.SetColor(ColorId, flyColor);
+
+            Bounds renderBounds = flightArea.bounds;
+            renderBounds.Expand(4f + flySize * 3f);
+            Graphics.DrawMeshInstancedProcedural(
+                flyMesh,
+                0,
+                renderMaterial,
+                renderBounds,
+                flyCount,
+                castShadows: UnityEngine.Rendering.ShadowCastingMode.Off,
+                receiveShadows: false);
         }
 
         private void OnValidate()
@@ -96,9 +186,24 @@ namespace Liminals.Flies
             spawnIntervalSeconds = Mathf.Max(0.05f, spawnIntervalSeconds);
         }
 
+        private void OnDisable()
+        {
+            DisposeRuntime();
+        }
+
+        private void OnDestroy()
+        {
+            DisposeRuntime();
+        }
+
         public void SpawnFly()
         {
-            if (flies.Count >= maximumFlyCount)
+            if (flyCount >= maximumFlyCount)
+            {
+                return;
+            }
+
+            if (!Application.isPlaying)
             {
                 return;
             }
@@ -109,28 +214,32 @@ namespace Liminals.Flies
                 return;
             }
 
-            GameObject flyObject;
-            if (flyPrefab != null)
+            if (!runtimeReady && !InitializeRuntime())
             {
-                flyObject = Instantiate(flyPrefab, transform, false);
-            }
-            else
-            {
-                flyObject = CreatePrimitiveFly();
+                return;
             }
 
-            flyObject.name = $"Fly {flies.Count + 1}";
-            flyObject.transform.SetParent(transform, false);
-            Vector3 spawnPoint = GetRandomPointInFlightArea();
-            flyObject.transform.localPosition = spawnPoint;
+            float3 spawnPoint = GetRandomPointInFlightArea();
+            float3 target = GetRandomPointInFlightArea();
+            float3 direction = target - spawnPoint;
 
-            FlyState state = new FlyState
+            positions[flyCount] = new FlyPosition
             {
-                Transform = flyObject.transform,
-                Target = GetRandomPointInFlightArea(),
-                RetargetTimer = Random.Range(0.5f, 1f) * retargetIntervalSeconds
+                Position = spawnPoint,
+                Direction = math.lengthsq(direction) > 0.0001f ? math.normalize(direction) : new float3(0f, 0f, 1f)
             };
-            flies.Add(state);
+            controls[flyCount] = new FlyControl
+            {
+                Target = target,
+                Timer = UnityEngine.Random.Range(0.5f, 1f) * retargetIntervalSeconds,
+                RandomState = (uint)UnityEngine.Random.Range(1, int.MaxValue),
+                PortalLinkIndex = -1,
+                PortalRequest = -1
+            };
+
+            positionBuffer.SetData(positions, flyCount, flyCount, 1);
+            flyCount++;
+            dataVersion++;
         }
 
         [ContextMenu("Reset Swarm")]
@@ -138,106 +247,346 @@ namespace Liminals.Flies
         {
             ClearFlies();
 
-            for (int i = 0; i < Mathf.Min(initialFlyCount, maximumFlyCount); i++)
+            if (!Application.isPlaying)
+            {
+                return;
+            }
+
+            if (!runtimeReady && !InitializeRuntime())
+            {
+                return;
+            }
+
+            int initialCount = Mathf.Min(initialFlyCount, maximumFlyCount);
+            for (int i = 0; i < initialCount; i++)
             {
                 SpawnFly();
             }
 
             spawnTimer = spawnIntervalSeconds;
+            currentFlyCount = flyCount;
+        }
+
+        private bool InitializeRuntime()
+        {
+            if (runtimeReady)
+            {
+                return true;
+            }
+
+            if (!SystemInfo.supportsComputeShaders)
+            {
+                Debug.LogError($"{nameof(FlySwarm)} requires a GPU with compute shader support.", this);
+                return false;
+            }
+
+            Shader renderShader = Resources.Load<Shader>("FlySwarmRender");
+            ComputeShader computeTemplate = Resources.Load<ComputeShader>("FlySwarmMovement");
+            if (renderShader == null || computeTemplate == null)
+            {
+                Debug.LogError(
+                    $"{nameof(FlySwarm)} could not load the FlySwarm compute/render shaders from Resources.",
+                    this);
+                return false;
+            }
+
+            if (!ResolveVisual(renderShader))
+            {
+                return false;
+            }
+
+            int capacity = Mathf.Max(1, maximumFlyCount);
+            positions = new NativeArray<FlyPosition>(capacity, Allocator.Persistent);
+            controls = new NativeArray<FlyControl>(capacity, Allocator.Persistent);
+            gpuTargets = new NativeArray<FlyTarget>(capacity, Allocator.Persistent);
+            positionBuffer = new ComputeBuffer(
+                capacity,
+                Marshal.SizeOf<FlyPosition>(),
+                ComputeBufferType.Structured);
+            targetBuffer = new ComputeBuffer(
+                capacity,
+                Marshal.SizeOf<FlyTarget>(),
+                ComputeBufferType.Structured);
+            movementCompute = Instantiate(computeTemplate);
+            moveKernel = movementCompute.FindKernel("MoveFlies");
+            renderMaterial.SetBuffer(PositionBufferId, positionBuffer);
+
+            movementCompute.SetBuffer(moveKernel, PositionBufferId, positionBuffer);
+            movementCompute.SetBuffer(moveKernel, TargetBufferId, targetBuffer);
+            runtimeReady = true;
+            return true;
+        }
+
+        private bool ResolveVisual(Shader renderShader)
+        {
+            Matrix4x4 customMeshLocal = Matrix4x4.identity;
+            Mesh visualMesh = null;
+
+            if (flyPrefab != null)
+            {
+                MeshFilter filter = flyPrefab.GetComponentInChildren<MeshFilter>(true);
+                if (filter != null && filter.sharedMesh != null)
+                {
+                    visualMesh = filter.sharedMesh;
+                    customMeshLocal = flyPrefab.transform.worldToLocalMatrix * filter.transform.localToWorldMatrix;
+                }
+                else
+                {
+                    Debug.LogWarning(
+                        $"{nameof(FlySwarm)} prefab '{flyPrefab.name}' has no MeshFilter; using the default sphere.",
+                        this);
+                }
+            }
+
+            if (visualMesh == null)
+            {
+                visualMesh = Resources.GetBuiltinResource<Mesh>("Sphere.fbx");
+                if (visualMesh == null)
+                {
+                    Debug.LogError($"{nameof(FlySwarm)} could not load the built-in sphere mesh.", this);
+                    return false;
+                }
+
+                customMeshLocal = Matrix4x4.Scale(new Vector3(flySize, flySize * 0.65f, flySize * 1.25f));
+            }
+
+            flyMesh = visualMesh;
+            meshLocal = customMeshLocal;
+            meshNormal = customMeshLocal.inverse.transpose;
+            renderMaterial = new Material(renderShader)
+            {
+                name = $"{name} Fly Material",
+                hideFlags = HideFlags.HideAndDontSave
+            };
+            renderMaterial.SetMatrix(MeshLocalId, meshLocal);
+            renderMaterial.SetMatrix(MeshNormalId, meshNormal);
+            renderMaterial.SetColor(ColorId, flyColor);
+            return true;
+        }
+
+        private void ScheduleControlUpdates()
+        {
+            if (flyCount == 0)
+            {
+                return;
+            }
+
+            float3 minimum = flightArea.center - flightArea.size * 0.5f;
+            float3 maximum = flightArea.center + flightArea.size * 0.5f;
+            var job = new UpdateControlsJob
+            {
+                Positions = positions,
+                Controls = controls,
+                Minimum = minimum,
+                Maximum = maximum,
+                DeltaTime = Time.deltaTime,
+                RetargetInterval = retargetIntervalSeconds,
+                Speed = flySpeed,
+                PortalChance = portalChance,
+                PortalLinkCount = portalLinks.Count
+            };
+            job.Schedule(flyCount, 32).Complete();
+        }
+
+        private void ResolvePortalRequests()
+        {
+            if (portalLinks.Count == 0)
+            {
+                return;
+            }
+
+            for (int i = 0; i < flyCount; i++)
+            {
+                FlyControl control = controls[i];
+                int linkIndex = control.PortalRequest;
+                control.PortalRequest = -1;
+
+                if (linkIndex >= 0 &&
+                    linkIndex < portalLinks.Count &&
+                    CanSendTo(portalLinks[linkIndex].Destination))
+                {
+                    control.PortalLinkIndex = linkIndex;
+                    control.Flags |= HeadingForPortal;
+                    control.Target = GetPortalLocalTarget(portalLinks[linkIndex]);
+                }
+
+                controls[i] = control;
+            }
+        }
+
+        private void UploadTargetsAndDispatch()
+        {
+            if (flyCount == 0)
+            {
+                return;
+            }
+
+            for (int i = 0; i < flyCount; i++)
+            {
+                gpuTargets[i] = new FlyTarget { Target = controls[i].Target };
+            }
+
+            targetBuffer.SetData(gpuTargets, 0, 0, flyCount);
+            movementCompute.SetFloat(DeltaTimeId, Time.deltaTime);
+            movementCompute.SetFloat(SpeedId, flySpeed);
+            movementCompute.SetInt(CountId, flyCount);
+            int groups = (flyCount + 63) / 64;
+            movementCompute.Dispatch(moveKernel, groups, 1, 1);
+        }
+
+        private void ProcessPortalArrivals()
+        {
+            for (int i = flyCount - 1; i >= 0; i--)
+            {
+                FlyControl control = controls[i];
+                if ((control.Flags & HeadingForPortal) == 0)
+                {
+                    continue;
+                }
+
+                if (math.lengthsq(positions[i].Position - control.Target) >= 0.0625f)
+                {
+                    continue;
+                }
+
+                int linkIndex = control.PortalLinkIndex;
+                if (linkIndex < 0 || linkIndex >= portalLinks.Count)
+                {
+                    control.Flags &= ~HeadingForPortal;
+                    control.PortalLinkIndex = -1;
+                    control.Timer = 0f;
+                    controls[i] = control;
+                    continue;
+                }
+
+                PortalLink link = portalLinks[linkIndex];
+                if (CanSendTo(link.Destination) && UnityEngine.Random.value < portalPassChance)
+                {
+                    TransferToDestination(i, link);
+                    continue;
+                }
+
+                control.Flags &= ~HeadingForPortal;
+                control.PortalLinkIndex = -1;
+                control.Timer = 0f;
+                controls[i] = control;
+            }
+        }
+
+        private void RequestPositionReadback()
+        {
+            if (flyCount == 0 || readbackPending)
+            {
+                return;
+            }
+
+            readbackPending = true;
+            readbackCount = flyCount;
+            readbackVersion = dataVersion;
+            AsyncGPUReadback.Request(
+                positionBuffer,
+                readbackCount * Marshal.SizeOf<FlyPosition>(),
+                0,
+                OnPositionsReadback);
+        }
+
+        private void OnPositionsReadback(AsyncGPUReadbackRequest request)
+        {
+            readbackPending = false;
+            if (!runtimeReady || !positions.IsCreated || request.hasError)
+            {
+                if (request.hasError)
+                {
+                    Debug.LogError($"{nameof(FlySwarm)} could not read fly positions from the GPU.", this);
+                }
+
+                return;
+            }
+
+            if (readbackVersion != dataVersion || readbackCount > flyCount)
+            {
+                return;
+            }
+
+            NativeArray<FlyPosition> readback = request.GetData<FlyPosition>(0);
+            NativeArray<FlyPosition>.Copy(readback, 0, positions, 0, readbackCount);
+        }
+
+        private void TransferToDestination(int index, PortalLink link)
+        {
+            FlyPosition state = positions[index];
+            Vector3 worldPosition = transform.TransformPoint((Vector3)state.Position);
+            Vector3 localAtEntry = link.Entry.InverseTransformPoint(worldPosition);
+            Vector3 arrival = link.Exit.TransformPoint(new Vector3(-localAtEntry.x, localAtEntry.y, 0f)) +
+                              link.Exit.forward * 0.4f;
+
+            if (link.Destination.Receive(arrival, link.Exit.forward))
+            {
+                RemoveFlyAt(index);
+            }
+        }
+
+        private bool Receive(Vector3 worldPosition, Vector3 outwardDirection)
+        {
+            if ((!runtimeReady && !InitializeRuntime()) || flyCount >= maximumFlyCount)
+            {
+                return false;
+            }
+
+            float3 localPosition = transform.InverseTransformPoint(worldPosition);
+            float3 localDirection = transform.InverseTransformDirection(outwardDirection);
+            positions[flyCount] = new FlyPosition
+            {
+                Position = localPosition,
+                Direction = math.normalize(localDirection)
+            };
+            controls[flyCount] = new FlyControl
+            {
+                Target = GetRandomPointInFlightArea(),
+                Timer = retargetIntervalSeconds,
+                RandomState = (uint)UnityEngine.Random.Range(1, int.MaxValue),
+                Flags = Arriving,
+                PortalLinkIndex = -1,
+                PortalRequest = -1
+            };
+
+            positionBuffer.SetData(positions, flyCount, flyCount, 1);
+            flyCount++;
+            dataVersion++;
+            return true;
+        }
+
+        private void RemoveFlyAt(int index)
+        {
+            int last = flyCount - 1;
+            if (index != last)
+            {
+                positions[index] = positions[last];
+                controls[index] = controls[last];
+                positionBuffer.SetData(positions, index, index, 1);
+                targetBuffer.SetData(gpuTargets, index, index, 1);
+            }
+
+            flyCount--;
+            dataVersion++;
         }
 
         private void SpawnFlyBatch()
         {
-            int growth = Mathf.FloorToInt(flies.Count * growthMultiplier + 0.0001f);
-            int amount = Mathf.Min(growth, maximumFlyCount - flies.Count);
+            int growth = Mathf.FloorToInt(flyCount * growthMultiplier + 0.0001f);
+            int amount = Mathf.Min(growth, maximumFlyCount - flyCount);
             for (int i = 0; i < amount; i++)
             {
                 SpawnFly();
             }
         }
 
-        private void MoveFlies()
-        {
-            Vector3 minimum = flightArea.center - flightArea.size * 0.5f;
-            Vector3 maximum = flightArea.center + flightArea.size * 0.5f;
-
-            for (int i = flies.Count - 1; i >= 0; i--)
-            {
-                FlyState state = flies[i];
-                if (state.Transform == null)
-                {
-                    flies.RemoveAt(i);
-                    continue;
-                }
-
-                if (state.HeadingForPortal)
-                {
-                    if ((state.Transform.position - state.PortalWorldTarget).sqrMagnitude < 0.0625f)
-                    {
-                        if (CanSendTo(state.Link.Destination) && Random.value < portalPassChance)
-                        {
-                            TransferToDestination(state);
-                            flies.RemoveAt(i);
-                            continue;
-                        }
-
-                        // The fly touched the portal but turned away; pick a new target next frame.
-                        state.HeadingForPortal = false;
-                        state.RetargetTimer = 0f;
-                    }
-                    else
-                    {
-                        state.Target = transform.InverseTransformPoint(state.PortalWorldTarget);
-                    }
-                }
-                else
-                {
-                    state.RetargetTimer -= Time.deltaTime;
-                    if (state.RetargetTimer <= 0f ||
-                        (state.Transform.localPosition - state.Target).sqrMagnitude < 0.0004f)
-                    {
-                        state.Target = GetSpreadPointInFlightArea(state.Transform.localPosition);
-                        float travelTime = flySpeed > 0f
-                            ? (state.Target - state.Transform.localPosition).magnitude / flySpeed
-                            : 0f;
-                        state.RetargetTimer = travelTime + Random.Range(0.7f, 1.3f) * retargetIntervalSeconds;
-                        TryHeadForPortal(state);
-                    }
-                }
-
-                Vector3 current = state.Transform.localPosition;
-                Vector3 target = state.Target;
-                if (!state.HeadingForPortal)
-                {
-                    // A fly that just arrived through a portal flies freely until it is inside the area.
-                    bool inside = IsInsideFlightArea(current, minimum, maximum);
-                    state.Arriving = state.Arriving && !inside;
-                    if (!state.Arriving)
-                    {
-                        current = ClampToFlightArea(current, minimum, maximum);
-                    }
-
-                    target = ClampToFlightArea(target, minimum, maximum);
-                    state.Target = target;
-                }
-
-                state.Transform.localPosition = Vector3.MoveTowards(
-                    current,
-                    target,
-                    flySpeed * Time.deltaTime);
-
-                Vector3 direction = target - current;
-                if (direction.sqrMagnitude > 0.0001f)
-                {
-                    state.Transform.localRotation = Quaternion.LookRotation(direction.normalized, Vector3.up);
-                }
-            }
-        }
-
         private bool CanSendTo(FlySwarm destination)
         {
-            return destination.flies.Count + 1 < flies.Count &&
-                   destination.flies.Count < destination.maximumFlyCount;
+            return destination != null &&
+                   destination.runtimeReady &&
+                   destination.flyCount + 1 < flyCount &&
+                   destination.flyCount < destination.maximumFlyCount;
         }
 
         private void DiscoverPortalLinks()
@@ -251,12 +600,13 @@ namespace Liminals.Flies
             FieldInfo linkedField = typeof(Portal).GetField("linked", BindingFlags.Instance | BindingFlags.NonPublic);
             if (linkedField == null)
             {
+                Debug.LogWarning($"{nameof(FlySwarm)} could not find Portal.linked.", this);
                 return;
             }
 
             float maxSqrDistance = portalSearchDistance * portalSearchDistance;
-            FlySwarm[] swarms = FindObjectsByType<FlySwarm>(FindObjectsSortMode.None);
-            foreach (Portal portal in FindObjectsByType<Portal>(FindObjectsSortMode.None))
+            FlySwarm[] swarms = FindObjectsByType<FlySwarm>();
+            foreach (Portal portal in FindObjectsByType<Portal>())
             {
                 Portal exit = linkedField.GetValue(portal) as Portal;
                 if (exit == null ||
@@ -294,137 +644,31 @@ namespace Liminals.Flies
             }
         }
 
-        private void TryHeadForPortal(FlyState state)
+        private float3 GetPortalLocalTarget(PortalLink link)
         {
-            if (portalLinks.Count == 0 || Random.value > portalChance)
-            {
-                return;
-            }
-
-            PortalLink link = portalLinks[Random.Range(0, portalLinks.Count)];
-            if (!CanSendTo(link.Destination))
-            {
-                return;
-            }
-
-            state.Link = link;
-            state.HeadingForPortal = true;
-            state.PortalWorldTarget = link.Entry.TransformPoint(
-                new Vector3(Random.Range(-0.5f, 0.5f), Random.Range(-0.5f, 0.5f), 0f));
+            Vector3 worldTarget = link.Entry.TransformPoint(
+                new Vector3(
+                    UnityEngine.Random.Range(-0.5f, 0.5f),
+                    UnityEngine.Random.Range(-0.5f, 0.5f),
+                    0f));
+            return transform.InverseTransformPoint(worldTarget);
         }
 
-        private void TransferToDestination(FlyState state)
-        {
-            PortalLink link = state.Link;
-            Vector3 local = link.Entry.InverseTransformPoint(state.Transform.position);
-            Vector3 arrival = link.Exit.TransformPoint(new Vector3(-local.x, local.y, 0f)) +
-                              link.Exit.forward * 0.4f;
-            link.Destination.Receive(state, arrival, link.Exit.forward);
-        }
-
-        private void Receive(FlyState state, Vector3 worldPosition, Vector3 outwardDirection)
-        {
-            state.Transform.SetParent(transform, false);
-            state.Transform.position = worldPosition;
-            state.Transform.rotation = Quaternion.LookRotation(outwardDirection, Vector3.up);
-            state.HeadingForPortal = false;
-            state.Arriving = true;
-            state.Target = GetRandomPointInFlightArea();
-            state.RetargetTimer = retargetIntervalSeconds;
-            flies.Add(state);
-        }
-
-        private static bool IsInsideFlightArea(Vector3 point, Vector3 minimum, Vector3 maximum)
-        {
-            return point.x >= minimum.x && point.x <= maximum.x &&
-                   point.y >= minimum.y && point.y <= maximum.y &&
-                   point.z >= minimum.z && point.z <= maximum.z;
-        }
-
-        // Picking the farthest of a few random points sends flies across the whole box instead of dithering near the center.
-        private Vector3 GetSpreadPointInFlightArea(Vector3 from)
-        {
-            Vector3 best = GetRandomPointInFlightArea();
-            for (int i = 0; i < 2; i++)
-            {
-                Vector3 candidate = GetRandomPointInFlightArea();
-                if ((candidate - from).sqrMagnitude > (best - from).sqrMagnitude)
-                {
-                    best = candidate;
-                }
-            }
-
-            return best;
-        }
-
-        private Vector3 GetRandomPointInFlightArea()
+        private float3 GetRandomPointInFlightArea()
         {
             Vector3 halfSize = flightArea.size * 0.5f;
             Vector3 offset = new Vector3(
-                Random.Range(-halfSize.x, halfSize.x),
-                Random.Range(-halfSize.y, halfSize.y),
-                Random.Range(-halfSize.z, halfSize.z));
+                UnityEngine.Random.Range(-halfSize.x, halfSize.x),
+                UnityEngine.Random.Range(-halfSize.y, halfSize.y),
+                UnityEngine.Random.Range(-halfSize.z, halfSize.z));
             return flightArea.center + offset;
-        }
-
-        private static Vector3 ClampToFlightArea(Vector3 point, Vector3 minimum, Vector3 maximum)
-        {
-            return new Vector3(
-                Mathf.Clamp(point.x, minimum.x, maximum.x),
-                Mathf.Clamp(point.y, minimum.y, maximum.y),
-                Mathf.Clamp(point.z, minimum.z, maximum.z));
-        }
-
-        private GameObject CreatePrimitiveFly()
-        {
-            GameObject root = new GameObject("Fly");
-            root.transform.SetParent(transform, false);
-
-            GameObject body = GameObject.CreatePrimitive(PrimitiveType.Sphere);
-            body.name = "Body";
-            body.transform.SetParent(root.transform, false);
-            body.transform.localScale = new Vector3(flySize, flySize * 0.65f, flySize * 1.25f);
-
-            Collider primitiveCollider = body.GetComponent<Collider>();
-            if (primitiveCollider != null)
-            {
-                if (Application.isPlaying)
-                {
-                    Destroy(primitiveCollider);
-                }
-                else
-                {
-                    DestroyImmediate(primitiveCollider);
-                }
-            }
-
-            Renderer renderer = body.GetComponent<Renderer>();
-            if (renderer != null)
-            {
-                renderer.material.color = flyColor;
-            }
-
-            return root;
         }
 
         private void ClearFlies()
         {
-            for (int i = flies.Count - 1; i >= 0; i--)
-            {
-                if (flies[i].Transform != null)
-                {
-                    if (Application.isPlaying)
-                    {
-                        Destroy(flies[i].Transform.gameObject);
-                    }
-                    else
-                    {
-                        DestroyImmediate(flies[i].Transform.gameObject);
-                    }
-                }
-            }
-
-            flies.Clear();
+            flyCount = 0;
+            currentFlyCount = 0;
+            dataVersion++;
         }
 
         private void ResolveFlightArea()
@@ -440,6 +684,127 @@ namespace Liminals.Flies
             }
         }
 
+        private void DisposeRuntime()
+        {
+            runtimeReady = false;
+            if (readbackPending)
+            {
+                AsyncGPUReadback.WaitAllRequests();
+            }
+
+            positionBuffer?.Dispose();
+            targetBuffer?.Dispose();
+
+            if (positions.IsCreated)
+            {
+                positions.Dispose();
+            }
+
+            if (controls.IsCreated)
+            {
+                controls.Dispose();
+            }
+
+            if (gpuTargets.IsCreated)
+            {
+                gpuTargets.Dispose();
+            }
+
+            if (movementCompute != null)
+            {
+                Destroy(movementCompute);
+            }
+
+            if (renderMaterial != null)
+            {
+                Destroy(renderMaterial);
+            }
+
+            positionBuffer = null;
+            targetBuffer = null;
+            movementCompute = null;
+            renderMaterial = null;
+            readbackPending = false;
+        }
+
+        [BurstCompile]
+        private struct UpdateControlsJob : IJobParallelFor
+        {
+            [ReadOnly] public NativeArray<FlyPosition> Positions;
+            public NativeArray<FlyControl> Controls;
+            public float3 Minimum;
+            public float3 Maximum;
+            public float DeltaTime;
+            public float RetargetInterval;
+            public float Speed;
+            public float PortalChance;
+            public int PortalLinkCount;
+
+            public void Execute(int index)
+            {
+                FlyControl control = Controls[index];
+                control.Timer -= DeltaTime;
+                control.PortalRequest = -1;
+
+                if ((control.Flags & HeadingForPortal) == 0)
+                {
+                    float3 position = Positions[index].Position;
+                    bool inside = IsInside(position, Minimum, Maximum);
+                    if (inside)
+                    {
+                        control.Flags &= ~Arriving;
+                    }
+
+                    if (control.Timer <= 0f ||
+                        math.lengthsq(position - control.Target) < 0.0004f)
+                    {
+                        var random = new Unity.Mathematics.Random(control.RandomState);
+                        control.Target = GetSpreadTarget(position, Minimum, Maximum, ref random);
+                        float travelTime = Speed > 0f
+                            ? math.distance(control.Target, position) / Speed
+                            : 0f;
+                        control.Timer = travelTime + random.NextFloat(0.7f, 1.3f) * RetargetInterval;
+
+                        if (PortalLinkCount > 0 && random.NextFloat() < PortalChance)
+                        {
+                            control.PortalRequest = random.NextInt(0, PortalLinkCount);
+                        }
+
+                        control.RandomState = random.state;
+                    }
+                }
+
+                Controls[index] = control;
+            }
+
+            private static float3 GetSpreadTarget(
+                float3 from,
+                float3 minimum,
+                float3 maximum,
+                ref Unity.Mathematics.Random random)
+            {
+                float3 best = random.NextFloat3(minimum, maximum);
+                float bestDistance = math.lengthsq(best - from);
+                for (int i = 0; i < 2; i++)
+                {
+                    float3 candidate = random.NextFloat3(minimum, maximum);
+                    float distance = math.lengthsq(candidate - from);
+                    if (distance > bestDistance)
+                    {
+                        best = candidate;
+                        bestDistance = distance;
+                    }
+                }
+
+                return best;
+            }
+
+            private static bool IsInside(float3 point, float3 minimum, float3 maximum)
+            {
+                return math.all(point >= minimum) && math.all(point <= maximum);
+            }
+        }
+
         private sealed class PortalLink
         {
             public Transform Entry;
@@ -447,15 +812,29 @@ namespace Liminals.Flies
             public FlySwarm Destination;
         }
 
-        private sealed class FlyState
+        [StructLayout(LayoutKind.Sequential)]
+        private struct FlyPosition
         {
-            public Transform Transform;
-            public Vector3 Target;
-            public float RetargetTimer;
-            public bool HeadingForPortal;
-            public PortalLink Link;
-            public bool Arriving;
-            public Vector3 PortalWorldTarget;
+            public float3 Position;
+            public float3 Direction;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct FlyControl
+        {
+            public float3 Target;
+            public float Timer;
+            public uint RandomState;
+            public int Flags;
+            public int PortalLinkIndex;
+            public int PortalRequest;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct FlyTarget
+        {
+            public float3 Target;
+            public float Padding;
         }
     }
 }
