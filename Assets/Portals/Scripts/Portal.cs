@@ -28,7 +28,7 @@ public class Portal : MonoBehaviour
 
     private void Awake()
     {   
-        mainCam = Camera.main;
+        mainCam = Camera.current;
         portalCam = this.GetComponentInChildren<Camera>(true);
         portalCam.enabled = false;
         mesh = this.GetComponentInChildren<MeshRenderer>(true);
@@ -72,9 +72,9 @@ public class Portal : MonoBehaviour
         float screenThickness = dstToNearClipPlaneCorner;
 
         Transform screenT = mesh.transform;
-        bool camFacingSameDirAsPortal = Vector3.Dot(transform.forward, mainCam.transform.forward) > 0;
+        int camSameSideAsPortalFacing = Math.Sign(Vector3.Dot(transform.forward, transform.position - viewPoint));
         screenT.localScale = new Vector3(screenT.localScale.x, screenT.localScale.y, screenThickness);
-        screenT.localPosition = Vector3.forward * screenThickness * ((camFacingSameDirAsPortal) ? 0.5f : -0.5f);
+        screenT.localPosition = Vector3.forward * screenThickness * (camSameSideAsPortalFacing * 0.5f);
         return screenThickness;
     }
 
@@ -202,7 +202,7 @@ public class Portal : MonoBehaviour
     {
         const float hideDst = -1000;
         const float showDst = 1000;
-        float portalThickness = linked.ProtectScreenFromClipping(portalCam.transform.position);
+        float portalThickness = linked.ProtectScreenFromClipping(mainCam.transform.position);
 
         foreach (var traveller in travellers)
         {
