@@ -211,7 +211,6 @@ public class Portal : MonoBehaviour
 
             int cloneLinkedPortalSide = -PortalSide(traveller.transform.position);
             bool cloneSameSideAsCam = linked.PortalSide(PortalCamPos) == cloneLinkedPortalSide;
-            if (portalsSameDirection) cloneSameSideAsCam = !cloneSameSideAsCam;
             traveller.SetSliceOffsetDst((cloneSameSideAsCam) ? portalThickness : -portalThickness, true);
         }
 
@@ -225,7 +224,6 @@ public class Portal : MonoBehaviour
             linkedTravlr.SetSliceOffsetDst((cloneSameSideAsCam) ? hideDst : showDst, true);
 
             bool trvlrSameSideAsCam = linked.SameSideOfPortal(linkedTravlr.transform.position, PortalCamPos);
-            if (portalsSameDirection) trvlrSameSideAsCam = !trvlrSameSideAsCam;
             linkedTravlr.SetSliceOffsetDst((trvlrSameSideAsCam) ? portalThickness : -portalThickness, false);
         }
     }
