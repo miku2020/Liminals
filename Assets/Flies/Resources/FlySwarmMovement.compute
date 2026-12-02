@@ -1,0 +1,42 @@
+#pragma kernel MoveFlies
+
+struct FlyPosition
+{
+    float3 Position;
+    float3 Direction;
+};
+
+struct FlyTarget
+{
+    float3 Target;
+    float Padding;
+};
+
+RWStructuredBuffer<FlyPosition> _FlyPositions;
+StructuredBuffer<FlyTarget> _FlyTargets;
+float _DeltaTime;
+float _Speed;
+uint _Count;
+
+[numthreads(64, 1, 1)]
+void MoveFlies(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= _Count)
+    {
+        return;
+    }
+
+    FlyPosition fly = _FlyPositions[id.x];
+    float3 delta = _FlyTargets[id.x].Target - fly.Position;
+    float distance = length(delta);
+    float step = _Speed * _DeltaTime;
+
+    if (distance > 0.00001)
+    {
+        float moveDistance = min(step, distance);
+        fly.Position += delta * (moveDistance / distance);
+        fly.Direction = delta / distance;
+    }
+
+    _FlyPositions[id.x] = fly;
+}
