@@ -72,7 +72,7 @@ MonoBehaviour:
   flyColor: {r: 0.03, g: 0.03, b: 0.03, a: 1}
   initialFlyCount: 12
   spawnIntervalSeconds: 4
-  fliesAddedPerInterval: 2
+  growthMultiplier: 0.2
   maximumFlyCount: 50
   flySpeed: 1.5
   retargetIntervalSeconds: 0.75
