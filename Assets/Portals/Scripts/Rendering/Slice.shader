@@ -60,11 +60,11 @@ Shader "Custom/Slice"
             }
 
             half4 frag(Varyings IN) : SV_Target
-            {                
-                half4 color = SAMPLE_TEXTURE2D(_BaseMap, sampler_BaseMap, IN.uv) * _BaseColor;
+            { 
                 float3 adjustedCentre = sliceCentre + sliceNormal * sliceOffset;
                 float3 offsetToSliceCentre = adjustedCentre - IN.positionWS;
-                clip(dot(offsetToSliceCentre, sliceNormal));
+                clip(dot(offsetToSliceCentre, sliceNormal));               
+                half4 color = SAMPLE_TEXTURE2D(_BaseMap, sampler_BaseMap, IN.uv) * _BaseColor;
                 return color;
             }
             ENDHLSL
