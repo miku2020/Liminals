@@ -14,6 +14,7 @@ using UnityEngine.Rendering.Universal;
 
 public class Portal : MonoBehaviour
 {
+    [SerializeField] bool useEditorCamera = false;
     [SerializeField] private Portal linked;    
     [SerializeField] private int recursionLimit = 5;
     [SerializeField] private float nearClipOffset = 0.05f;
@@ -25,15 +26,17 @@ public class Portal : MonoBehaviour
     private Camera portalCam;
     private RenderTexture portalTex;
     private List<PortableObject> travellers = new();
+    private Collider collisionLimiter;
 
     private void Awake()
     {   
-        mainCam = Camera.current;
+        mainCam = Camera.main;
         portalCam = this.GetComponentInChildren<Camera>(true);
         portalCam.enabled = false;
         mesh = this.GetComponentInChildren<MeshRenderer>(true);
         meshFilter = this.GetComponentInChildren<MeshFilter>(true);
         mesh.material.SetInt("displayMask", 1);
+        collisionLimiter = this.GetComponentInChildren<Collider>(true);
     }
 
     private void OnEnable()
@@ -48,6 +51,12 @@ public class Portal : MonoBehaviour
         RenderPipelineManager.beginCameraRendering -= PrePortalRender;
         RenderPipelineManager.beginCameraRendering -= Render;
         RenderPipelineManager.endCameraRendering -= PostPortalRender;
+    }
+
+
+    private void Start()
+    {
+        if (useEditorCamera) mainCam = Camera.current;
     }
 
     private void CreateRenderTex()
@@ -290,14 +299,14 @@ public class Portal : MonoBehaviour
 
     private void UpdateCollisions(PortableObject traveller, bool enter)
     {
-        foreach (var trvl in travellers)
+        foreach (var col in Physics.OverlapBox(this.transform.position, new Vector3 (this.transform.lossyScale.x, this.transform.lossyScale.y, traveller.transform.lossyScale.y)))
         {
-            if (trvl == traveller) continue;
-            if (enter && !SameSideOfPortal(traveller.transform.position, trvl.transform.position))
+            if (col.gameObject == traveller.gameObject || col.gameObject == this.gameObject) continue;
+            if (enter && !SameSideOfPortal(traveller.transform.position, col.transform.position))
             {
-                Physics.IgnoreCollision(traveller.GetComponent<Collider>(), trvl.GetComponent<Collider>(), true);
+                Physics.IgnoreCollision(traveller.GetComponent<Collider>(), col.GetComponent<Collider>(), true);
             }
-            else Physics.IgnoreCollision(traveller.GetComponent<Collider>(), trvl.GetComponent<Collider>(), false);
+            else Physics.IgnoreCollision(traveller.GetComponent<Collider>(), col.GetComponent<Collider>(), false);
         }
     }
 

@@ -265,6 +265,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 3c2dc68662f778344805245f09e3809b, type: 3}
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::Portal
+  useEditorCamera: 0
   linked: {fileID: 0}
   recursionLimit: 5
   nearClipOffset: 0

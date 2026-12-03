@@ -6,6 +6,7 @@ Auth: Semi
 using UnityEngine;
 using System.Collections.Generic;
 using System.Linq;
+using Unity.VisualScripting;
 
 [RequireComponent(typeof(Rigidbody), typeof(Renderer))]
 public class PortableObject : MonoBehaviour
@@ -37,23 +38,30 @@ public class PortableObject : MonoBehaviour
     }
 
     public virtual void EnterPortalCollider() 
-    {        
-        
+    {
+
         if (graphicsClone == null)
-        {            
+        {
             graphicsClone = new(this.name + " graphic clone");
             var meshFilter = graphicsClone.AddComponent<MeshFilter>();
             var meshRend = graphicsClone.AddComponent<MeshRenderer>();
+            var copyCollider = graphicsClone.AddComponent<MeshCollider>();
             meshFilter.mesh = this.GetComponent<MeshFilter>().sharedMesh;
             meshRend.SetMaterials(this.GetComponent<MeshRenderer>().sharedMaterials.ToList());
-            
+            copyCollider.sharedMesh = meshFilter.mesh;
+            copyCollider.enabled = false;
 
             graphicsClone.transform.parent = this.gameObject.transform.parent;
             graphicsClone.transform.localScale = this.gameObject.transform.localScale;
             materials = GetMaterials(this.gameObject);
             cloneMaterials = GetMaterials(graphicsClone);
         }
-        else  graphicsClone.SetActive(true);
+        else
+        {
+            graphicsClone.transform.parent = this.gameObject.transform.parent;
+            graphicsClone.transform.localScale = this.gameObject.transform.localScale;
+            graphicsClone.SetActive(true);
+        }
     }
 
     public virtual void ExitPortalCollider() 
