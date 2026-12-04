@@ -16,6 +16,13 @@ namespace Liminals.Playtest
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.BeforeSceneLoad)]
         private static void Initialize()
         {
+            if (MainCameraField == null)
+            {
+                Debug.LogError("Playtest portal camera setup could not find the portal camera field.");
+                return;
+            }
+            lastCamera = null;
+            portals = null;
             RenderPipelineManager.beginCameraRendering -= SetPortalCameras;
             RenderPipelineManager.beginCameraRendering += SetPortalCameras;
             SceneManager.sceneLoaded -= ClearCache;
@@ -38,9 +45,8 @@ namespace Liminals.Playtest
 
         private static void SetPortalCameras(ScriptableRenderContext context, Camera camera)
         {
-            if (MainCameraField == null ||
-                camera == null ||
-                camera.GetComponentInParent<Portal>() != null ||
+            if (camera == null ||
+                camera != Camera.main ||
                 SceneManager.GetActiveScene().name != "Playtest")
             {
                 return;
