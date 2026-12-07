@@ -15,7 +15,7 @@ using UnityEngine.Rendering.Universal;
 public class Portal : MonoBehaviour
 {
     [SerializeField] bool useEditorCamera = false;
-    [SerializeField] private Portal linked;    
+    [SerializeField] private Portal linked;
     [SerializeField] private int recursionLimit = 5;
     [SerializeField] private float nearClipOffset = 0.05f;
     [SerializeField] private float nearClipLimit = 0.2f;
@@ -26,7 +26,7 @@ public class Portal : MonoBehaviour
     private Camera portalCam;
     private RenderTexture portalTex;
     private List<PortableObject> travellers = new();
-    private Collider collisionLimiter;
+    private PortalCollisionLimiter collisionLimiter;
 
     private void Awake()
     {   
@@ -36,7 +36,6 @@ public class Portal : MonoBehaviour
         mesh = this.GetComponentInChildren<MeshRenderer>(true);
         meshFilter = this.GetComponentInChildren<MeshFilter>(true);
         mesh.material.SetInt("displayMask", 1);
-        collisionLimiter = this.GetComponentInChildren<Collider>(true);
     }
 
     private void OnEnable()
@@ -57,6 +56,7 @@ public class Portal : MonoBehaviour
     private void Start()
     {
         if (useEditorCamera) mainCam = Camera.current;
+        collisionLimiter = GetComponentInChildren<PortalCollisionLimiter>();
     }
 
     private void CreateRenderTex()
@@ -297,17 +297,11 @@ public class Portal : MonoBehaviour
         }
     }
 
+    private float maxZ = 1;
     private void UpdateCollisions(PortableObject traveller, bool enter)
     {
-        foreach (var col in Physics.OverlapBox(this.transform.position, new Vector3 (this.transform.lossyScale.x, this.transform.lossyScale.y, traveller.transform.lossyScale.y)))
-        {
-            if (col.gameObject == traveller.gameObject || col.gameObject == this.gameObject) continue;
-            if (enter && !SameSideOfPortal(traveller.transform.position, col.transform.position))
-            {
-                Physics.IgnoreCollision(traveller.GetComponent<Collider>(), col.GetComponent<Collider>(), true);
-            }
-            else Physics.IgnoreCollision(traveller.GetComponent<Collider>(), col.GetComponent<Collider>(), false);
-        }
+        if (travellers.Count == 0) maxZ = 1;
+        collisionLimiter.ScaleTriggerZone(maxZ);
     }
 
     private void LateUpdate()
@@ -322,13 +316,54 @@ public class Portal : MonoBehaviour
 
     private Vector3 PortalCamPos { get { return portalCam.transform.position;  }  }
 
-    private int PortalSide(Vector3 pos)
+    public int PortalSide(Vector3 pos)
     {
         return Math.Sign(Vector3.Dot(pos-transform.position, transform.forward));
     }
 
-    private bool SameSideOfPortal(Vector3 pos1, Vector3 pos2)
+    public bool SameSideOfPortal(Vector3 pos1, Vector3 pos2)
     {
         return PortalSide(pos1) == PortalSide(pos2);
+    }
+
+    public Portal GetLinked() { return linked; }
+
+    public List<PortableObject> GetPortables() { return travellers; }
+
+    private void OnTriggerStay(Collider other)
+    {
+        PortableObject trav;
+        if (!other.TryGetComponent<PortableObject>(out trav)) return;
+        var targetMeshFilter = trav.GetComponent<MeshFilter>();
+
+        if (targetMeshFilter == null || targetMeshFilter.sharedMesh == null) { Debug.Log("no meshfilter"); return; }
+
+        Vector3 referencePoint = transform.position;
+
+        maxZ = transform.InverseTransformPoint(GetFarthestVertexWorld(targetMeshFilter, referencePoint)).z;
+    }
+
+    public static Vector3 GetFarthestVertexWorld(MeshFilter meshFilter, Vector3 originWorld)
+    {
+        Mesh mesh = meshFilter.sharedMesh;
+        Vector3[] vertices = mesh.vertices;
+        Transform meshTransform = meshFilter.transform;
+
+        float maxSqrDist = -1f;
+        Vector3 farthestPoint = meshTransform.position;
+
+        for (int i = 0; i < vertices.Length; i++)
+        {
+            Vector3 worldVert = meshTransform.TransformPoint(vertices[i]);
+            float sqrDist = (worldVert - originWorld).sqrMagnitude;
+
+            if (sqrDist > maxSqrDist)
+            {
+                maxSqrDist = sqrDist;
+                farthestPoint = worldVert;
+            }
+        }
+
+        return farthestPoint;
     }
 }
