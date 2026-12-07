@@ -153,7 +153,7 @@ public class Portal : MonoBehaviour
             startIndex = renderOrderIndex;
         }
 
-        mesh.shadowCastingMode = ShadowCastingMode.ShadowsOnly;
+        mesh.forceRenderingOff = true;
         linked.mesh.material.SetInt("displayMask", 0);
 
         for (int i = startIndex; i < recursionLimit; i++)
@@ -174,9 +174,9 @@ public class Portal : MonoBehaviour
             else Debug.Log(portalCam.name + " doesn't suppost render request");
             */
 
-            if (i == startIndex) linked.mesh.material.SetInt("displayMask", 1); ;            
+            if (i == startIndex) linked.mesh.material.SetInt("displayMask", 1);
         }
-        mesh.shadowCastingMode = ShadowCastingMode.On;
+        mesh.forceRenderingOff = false;
     }
 
     private void OnTriggerEnter(Collider other)
@@ -192,7 +192,7 @@ public class Portal : MonoBehaviour
             traveller.EnterPortalCollider();
             traveller.previousOffsetFromPortal = traveller.transform.position - transform.position;
             travellers.Add(traveller);
-            UpdateCollisions(traveller, enter: true);
+            UpdateCollisions();
         }
     }
 
@@ -203,7 +203,7 @@ public class Portal : MonoBehaviour
         {
             traveller.ExitPortalCollider();
             travellers.Remove(traveller);
-            UpdateCollisions(traveller, enter: false);
+            UpdateCollisions();
         }
     }
 
@@ -298,10 +298,22 @@ public class Portal : MonoBehaviour
     }
 
     private float maxZ = 1;
-    private void UpdateCollisions(PortableObject traveller, bool enter)
+    private void UpdateCollisions()
     {
-        if (travellers.Count == 0) maxZ = 1;
-        collisionLimiter.ScaleTriggerZone(maxZ);
+        maxZ = 1;
+        foreach (var trav in travellers)
+        {
+            var targetMeshFilter = trav.GetComponent<MeshFilter>();
+
+            if (targetMeshFilter == null || targetMeshFilter.sharedMesh == null) { Debug.Log("no meshfilter"); return; }
+
+            Vector3 referencePoint = transform.position;
+
+            float newZ = Vector3.Distance(referencePoint, (GetFarthestVertexWorld(targetMeshFilter, referencePoint)));
+            if (newZ > maxZ) maxZ = newZ;
+        }
+
+        collisionLimiter.ScaleTriggerZone(Math.Abs(maxZ));
     }
 
     private void LateUpdate()
@@ -330,19 +342,6 @@ public class Portal : MonoBehaviour
 
     public List<PortableObject> GetPortables() { return travellers; }
 
-    private void OnTriggerStay(Collider other)
-    {
-        PortableObject trav;
-        if (!other.TryGetComponent<PortableObject>(out trav)) return;
-        var targetMeshFilter = trav.GetComponent<MeshFilter>();
-
-        if (targetMeshFilter == null || targetMeshFilter.sharedMesh == null) { Debug.Log("no meshfilter"); return; }
-
-        Vector3 referencePoint = transform.position;
-
-        maxZ = transform.InverseTransformPoint(GetFarthestVertexWorld(targetMeshFilter, referencePoint)).z;
-    }
-
     public static Vector3 GetFarthestVertexWorld(MeshFilter meshFilter, Vector3 originWorld)
     {
         Mesh mesh = meshFilter.sharedMesh;
@@ -363,7 +362,7 @@ public class Portal : MonoBehaviour
                 farthestPoint = worldVert;
             }
         }
-
+        Debug.DrawLine(originWorld, farthestPoint, Color.red);
         return farthestPoint;
     }
 }

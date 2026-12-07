@@ -4,14 +4,16 @@ Desc: Limits collision between portal sides
 Auth: Semi
 */
 
+using NUnit.Framework;
 using UnityEngine;
+using System.Collections.Generic;
 
 public class PortalCollisionLimiter : MonoBehaviour
 {
     private Collider collider;
     private Portal portal;
     private Portal linked;
-
+    private List<Collider> colliders = new();
 
     private void Start()
     {
@@ -20,20 +22,20 @@ public class PortalCollisionLimiter : MonoBehaviour
         linked = portal.GetLinked();
     }
 
-    public void ScaleTriggerZone(float z) { transform.localScale = new(transform.localScale.x, transform.localScale.x, z); }
+    public void ScaleTriggerZone(float z) { transform.localScale = new(1, 1, z); }
 
     private void OnTriggerEnter(Collider other)
     {
-        var travellers = portal.GetPortables();
+        colliders.Add(other);
 
-        foreach (var trav in travellers)
+        foreach (var col in colliders)
         {
-            if (!portal.SameSideOfPortal(other.transform.position, trav.transform.position)) Physics.IgnoreCollision(other, trav.GetComponent<Collider>(), true);
+            if (!portal.SameSideOfPortal(other.transform.position, col.transform.position)) Physics.IgnoreCollision(other, col, true);
         }
     }
     private void OnTriggerExit(Collider other)
     {
-        var travellers = portal.GetPortables();
-        foreach (var trav in travellers) Physics.IgnoreCollision(other, trav.GetComponent<Collider>(), false);
+        colliders.Remove(other);
+        foreach (var col in colliders) Physics.IgnoreCollision(other, col, false);
     }
 }
