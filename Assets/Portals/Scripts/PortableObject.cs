@@ -34,7 +34,6 @@ public class PortableObject : MonoBehaviour
         rigidbody.linearVelocity = Quaternion.FromToRotation(fromPortal.forward, toPortal.forward) * rigidbody.linearVelocity;
         transform.position = pos;
         transform.rotation = rot;
-
     }
 
     public virtual void EnterPortalCollider() 

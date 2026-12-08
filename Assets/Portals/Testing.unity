@@ -300,7 +300,7 @@ PrefabInstance:
       objectReference: {fileID: 1791370755}
     - target: {fileID: 2771885233992357850, guid: 180b609d25ad81e42b342dc65393e1f8, type: 3}
       propertyPath: useEditorCamera
-      value: 1
+      value: 0
       objectReference: {fileID: 0}
     - target: {fileID: 4674169920916363455, guid: 180b609d25ad81e42b342dc65393e1f8, type: 3}
       propertyPath: m_Size.z
@@ -601,7 +601,7 @@ Rigidbody:
     m_Bits: 0
   m_ImplicitCom: 1
   m_ImplicitTensor: 1
-  m_UseGravity: 0
+  m_UseGravity: 1
   m_IsKinematic: 0
   m_Interpolate: 0
   m_Constraints: 0
@@ -704,14 +704,14 @@ Transform:
   m_PrefabAsset: {fileID: 0}
   m_GameObject: {fileID: 665944215}
   serializedVersion: 2
-  m_LocalRotation: {x: 0, y: -0.7071068, z: 0, w: 0.7071068}
-  m_LocalPosition: {x: 1.01, y: 3.35, z: -13.23}
+  m_LocalRotation: {x: 0, y: 0.7071068, z: 0, w: 0.7071068}
+  m_LocalPosition: {x: -21.056, y: 5.22, z: -3.368}
   m_LocalScale: {x: 1, y: 1, z: 1}
   m_ConstrainProportionsScale: 0
   m_Children:
   - {fileID: 1822730699}
   m_Father: {fileID: 0}
-  m_LocalEulerAnglesHint: {x: 0, y: -90, z: 0}
+  m_LocalEulerAnglesHint: {x: 0, y: 90, z: 0}
 --- !u!114 &729240123 stripped
 MonoBehaviour:
   m_CorrespondingSourceObject: {fileID: 2771885233992357850, guid: 180b609d25ad81e42b342dc65393e1f8, type: 3}
@@ -2764,6 +2764,7 @@ GameObject:
   - component: {fileID: 1988536815}
   - component: {fileID: 1988536814}
   - component: {fileID: 1988536813}
+  - component: {fileID: 1988536817}
   m_Layer: 0
   m_Name: Cube (7)
   m_TagString: Untagged
@@ -2864,6 +2865,33 @@ Transform:
   m_Children: []
   m_Father: {fileID: 0}
   m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
+--- !u!54 &1988536817
+Rigidbody:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 1988536812}
+  serializedVersion: 5
+  m_Mass: 1
+  m_LinearDamping: 0
+  m_AngularDamping: 0.05
+  m_CenterOfMass: {x: 0, y: 0, z: 0}
+  m_InertiaTensor: {x: 1, y: 1, z: 1}
+  m_InertiaRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_IncludeLayers:
+    serializedVersion: 2
+    m_Bits: 0
+  m_ExcludeLayers:
+    serializedVersion: 2
+    m_Bits: 0
+  m_ImplicitCom: 1
+  m_ImplicitTensor: 1
+  m_UseGravity: 0
+  m_IsKinematic: 1
+  m_Interpolate: 0
+  m_Constraints: 0
+  m_CollisionDetection: 0
 --- !u!1 &1994039297
 GameObject:
   m_ObjectHideFlags: 0
@@ -3035,7 +3063,7 @@ PrefabInstance:
       objectReference: {fileID: 729240123}
     - target: {fileID: 2771885233992357850, guid: 180b609d25ad81e42b342dc65393e1f8, type: 3}
       propertyPath: useEditorCamera
-      value: 1
+      value: 0
       objectReference: {fileID: 0}
     - target: {fileID: 4674169920916363455, guid: 180b609d25ad81e42b342dc65393e1f8, type: 3}
       propertyPath: m_Size.z
