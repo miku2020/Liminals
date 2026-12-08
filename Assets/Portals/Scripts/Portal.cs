@@ -362,7 +362,6 @@ public class Portal : MonoBehaviour
                 farthestPoint = worldVert;
             }
         }
-        Debug.DrawLine(originWorld, farthestPoint, Color.red);
         return farthestPoint;
     }
 }
