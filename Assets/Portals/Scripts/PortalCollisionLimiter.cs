@@ -7,6 +7,8 @@ Auth: Semi
 using NUnit.Framework;
 using UnityEngine;
 using System.Collections.Generic;
+using System.Linq;
+using Unity.VisualScripting;
 
 public class PortalCollisionLimiter : MonoBehaviour
 {
@@ -18,6 +20,7 @@ public class PortalCollisionLimiter : MonoBehaviour
     private void Start()
     {
         collider = GetComponent<Collider>();
+        collider.isTrigger = true;
         portal = transform.parent.GetComponent<Portal>();
         linked = portal.GetLinked();
     }
@@ -26,16 +29,37 @@ public class PortalCollisionLimiter : MonoBehaviour
 
     private void OnTriggerEnter(Collider other)
     {
-        colliders.Add(other);
-
+        bool isPortable = other.gameObject.TryGetComponent<PortableObject>(out PortableObject portableOther);
         foreach (var col in colliders)
         {
-            if (!portal.SameSideOfPortal(other.transform.position, col.transform.position)) Physics.IgnoreCollision(other, col, true);
+            if (isPortable || col.gameObject.TryGetComponent<PortableObject>(out PortableObject portableCol))
+            {
+                if (!portal.SameSideOfPortal(other.transform.position, col.transform.position))
+                {
+                    Physics.IgnoreCollision(other, col, true);
+                }
+            }
         }
+        colliders.Add(other);
     }
     private void OnTriggerExit(Collider other)
     {
         colliders.Remove(other);
-        foreach (var col in colliders) Physics.IgnoreCollision(other, col, false);
+        bool stopped = false;
+        foreach (var col in colliders)
+        {
+            Physics.IgnoreCollision(other, col, false);
+            stopped = true;
+        }
+    }
+
+    private void OnTriggerStay(Collider other)
+    {
+        bool isPortable = other.gameObject.TryGetComponent<PortableObject>(out PortableObject portableOther);
+        foreach (var col in colliders)
+        {
+            if (portal.SameSideOfPortal(other.transform.position, col.transform.position)) Physics.IgnoreCollision(other, col, false);
+            else if (isPortable || col.gameObject.TryGetComponent<PortableObject>(out var temp)) Physics.IgnoreCollision(other, col, true);
+        }
     }
 }
